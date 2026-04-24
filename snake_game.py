@@ -2,6 +2,7 @@
 import pygame
 import random
 import sys
+import platform
 
 pygame.init()
 
@@ -23,8 +24,63 @@ pygame.display.set_caption("贪吃蛇游戏")
 
 clock = pygame.time.Clock()
 
-font = pygame.font.SysFont('microsoftyahei', 35)
-small_font = pygame.font.SysFont('microsoftyahei', 25)
+def get_chinese_fonts():
+    system = platform.system()
+    
+    font_candidates = []
+    
+    if system == 'Windows':
+        font_candidates = [
+            'microsoftyahei',
+            'simhei',
+            'simsun',
+            'msyh',
+        ]
+    elif system == 'Darwin':
+        font_candidates = [
+            'pingfang',
+            'hiraganamarugothic',
+            'hiraginosans',
+            'applecolorchinese',
+        ]
+    else:
+        font_candidates = [
+            'wqy-microhei',
+            'wqy-microheimono',
+            'wqy-zenhei',
+            'notosanscjksc',
+            'notosansmonocjksc',
+            'dejavusans',
+            'dejavusansmono',
+            'ubuntumono',
+        ]
+    
+    font_candidates.append('arial')
+    font_candidates.append(None)
+    
+    return font_candidates
+
+def find_best_font(size):
+    font_candidates = get_chinese_fonts()
+    
+    for font_name in font_candidates:
+        try:
+            if font_name is None:
+                font = pygame.font.Font(None, size)
+            else:
+                font = pygame.font.SysFont(font_name, size)
+            
+            test_surface = font.render("测试中文", True, WHITE)
+            if test_surface.get_width() > 0:
+                print(f"使用字体: {font_name if font_name else '默认字体'}")
+                return font
+        except Exception:
+            continue
+    
+    return pygame.font.Font(None, size)
+
+font = find_best_font(35)
+small_font = find_best_font(25)
 
 class GameState:
     START = "start"
@@ -34,10 +90,12 @@ class GameState:
 class Snake:
     def __init__(self):
         self.body = [(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 2 + 40)]
+        self.body_set = set(self.body)
         self.direction = (BLOCK_SIZE, 0)
         self.grow = False
         self.score = 0
         self.next_direction = None
+        self.prev_tail = None
 
     def move(self):
         if self.next_direction is not None:
@@ -51,14 +109,18 @@ class Snake:
         dir_x, dir_y = self.direction
         new_head = (head_x + dir_x, head_y + dir_y)
         
+        self.prev_tail = self.body[-1] if not self.grow else None
+        
         new_body = [new_head] + self.body
         
         if not self.grow:
-            new_body.pop()
+            tail = new_body.pop()
+            self.body_set.discard(tail)
         else:
             self.grow = False
         
         self.body = new_body
+        self.body_set.add(new_head)
 
     def change_direction(self, new_direction):
         self.next_direction = new_direction
@@ -73,11 +135,30 @@ class Snake:
         if head_x < 0 or head_x >= SCREEN_WIDTH or head_y < 40 or head_y >= SCREEN_HEIGHT:
             return True
         
-        for segment in self.body[1:]:
-            if segment == self.body[0]:
-                return True
+        if len(self.body) != len(self.body_set):
+            return True
         
         return False
+
+    def get_dirty_rects(self):
+        dirty_rects = []
+        
+        head_x, head_y = self.body[0]
+        dirty_rects.append(pygame.Rect(head_x, head_y, BLOCK_SIZE, BLOCK_SIZE))
+        
+        if len(self.body) > 1:
+            neck_x, neck_y = self.body[1]
+            dirty_rects.append(pygame.Rect(neck_x, neck_y, BLOCK_SIZE, BLOCK_SIZE))
+        
+        if self.prev_tail is not None:
+            tail_x, tail_y = self.prev_tail
+            dirty_rects.append(pygame.Rect(tail_x, tail_y, BLOCK_SIZE, BLOCK_SIZE))
+        
+        if self.grow and len(self.body) > 1:
+            new_tail_x, new_tail_y = self.body[-1]
+            dirty_rects.append(pygame.Rect(new_tail_x, new_tail_y, BLOCK_SIZE, BLOCK_SIZE))
+        
+        return dirty_rects
 
     def draw(self):
         for i, segment in enumerate(self.body):
@@ -91,9 +172,11 @@ class Snake:
 class Food:
     def __init__(self):
         self.position = (0, 0)
+        self.prev_position = None
         self.generate()
 
     def generate(self):
+        self.prev_position = self.position
         x = random.randrange(0, SCREEN_WIDTH - BLOCK_SIZE, BLOCK_SIZE)
         y = random.randrange(40, SCREEN_HEIGHT - BLOCK_SIZE, BLOCK_SIZE)
         self.position = (x, y)
@@ -101,6 +184,15 @@ class Food:
     def check_position(self, snake_body):
         while self.position in snake_body:
             self.generate()
+
+    def get_dirty_rects(self):
+        dirty_rects = []
+        if self.prev_position:
+            x, y = self.prev_position
+            dirty_rects.append(pygame.Rect(x, y, BLOCK_SIZE, BLOCK_SIZE))
+        x, y = self.position
+        dirty_rects.append(pygame.Rect(x, y, BLOCK_SIZE, BLOCK_SIZE))
+        return dirty_rects
 
     def draw(self):
         x, y = self.position
@@ -134,6 +226,9 @@ class Game:
         self.state = GameState.START
         self.high_score = 0
         self.create_buttons()
+        self.prev_score = 0
+        self.prev_high_score = 0
+        self.game_playing_initialized = False
 
     def create_buttons(self):
         center_x = SCREEN_WIDTH // 2
@@ -159,6 +254,8 @@ class Game:
         self.snake = Snake()
         self.food = Food()
         self.state = GameState.START
+        self.prev_score = 0
+        self.game_playing_initialized = False
 
     def handle_events(self):
         for event in pygame.event.get():
@@ -251,21 +348,81 @@ class Game:
         screen.blit(restart_instruction, (SCREEN_WIDTH // 2 - restart_instruction.get_width() // 2, SCREEN_HEIGHT // 2 + 140))
 
     def draw(self):
+        dirty_rects = []
+        
         if self.state == GameState.START:
             self.draw_start_screen()
+            pygame.display.update()
         elif self.state == GameState.GAME_OVER:
             self.draw_game_over_screen()
+            pygame.display.update()
         else:
-            screen.fill(BLACK)
-            
-            pygame.draw.rect(screen, GRAY, [0, 0, SCREEN_WIDTH, 40])
-            
-            self.draw_grid()
-            self.snake.draw()
-            self.food.draw()
-            self.draw_score()
-        
-        pygame.display.update()
+            if not self.game_playing_initialized:
+                screen.fill(BLACK)
+                pygame.draw.rect(screen, GRAY, [0, 0, SCREEN_WIDTH, 40])
+                self.draw_grid()
+                self.snake.draw()
+                self.food.draw()
+                self.draw_score()
+                pygame.display.update()
+                self.game_playing_initialized = True
+                self.prev_score = self.snake.score
+                self.prev_high_score = self.high_score
+            else:
+                snake_dirty = self.snake.get_dirty_rects()
+                food_dirty = self.food.get_dirty_rects()
+                
+                all_dirty = snake_dirty + food_dirty
+                
+                for rect in all_dirty:
+                    expanded_rect = rect.inflate(2, 2)
+                    if expanded_rect.y >= 40:
+                        pygame.draw.rect(screen, BLACK, expanded_rect)
+                        
+                        left = expanded_rect.left
+                        right = expanded_rect.right
+                        top = expanded_rect.top
+                        bottom = expanded_rect.bottom
+                        
+                        if top < 40 and bottom > 40:
+                            pygame.draw.rect(screen, GRAY, [left, 0, right - left, 40])
+                        
+                        for x in range(left, right + 1, BLOCK_SIZE):
+                            if x % BLOCK_SIZE == 0 and top < SCREEN_HEIGHT:
+                                line_top = max(top, 40)
+                                line_bottom = min(bottom, SCREEN_HEIGHT)
+                                if line_top < line_bottom:
+                                    pygame.draw.line(screen, GRAY, (x, line_top), (x, line_bottom), 1)
+                        
+                        for y in range(top, bottom + 1, BLOCK_SIZE):
+                            if y % BLOCK_SIZE == 0 and y >= 40:
+                                pygame.draw.line(screen, GRAY, (left, y), (right, y), 1)
+                
+                self.snake.draw()
+                self.food.draw()
+                
+                if self.snake.score != self.prev_score or self.high_score != self.prev_high_score:
+                    score_rect = pygame.Rect(0, 0, 200, 40)
+                    high_score_rect = pygame.Rect(SCREEN_WIDTH - 200, 0, 200, 40)
+                    
+                    pygame.draw.rect(screen, GRAY, score_rect)
+                    pygame.draw.rect(screen, GRAY, high_score_rect)
+                    
+                    self.draw_score()
+                    
+                    dirty_rects.append(score_rect)
+                    dirty_rects.append(high_score_rect)
+                    
+                    self.prev_score = self.snake.score
+                    self.prev_high_score = self.high_score
+                
+                for rect in all_dirty:
+                    dirty_rects.append(rect.inflate(4, 4))
+                
+                if dirty_rects:
+                    pygame.display.update(dirty_rects)
+                else:
+                    pygame.display.update()
 
     def run(self):
         while True:
